@@ -10,8 +10,11 @@ import com.pmtool.dao.UserDao;
 import com.pmtool.exception.ResourceNotFoundException;
 import com.pmtool.exception.ValidationException;
 import com.pmtool.model.AuditLog;
+import com.pmtool.model.Project;
+import com.pmtool.model.ProjectStatus;
 import com.pmtool.model.Role;
 import com.pmtool.model.SystemSetting;
+import com.pmtool.model.TaskStatus;
 import com.pmtool.model.User;
 import com.pmtool.model.UserStatus;
 import com.pmtool.security.PasswordHasher;
@@ -142,11 +145,20 @@ public class UserServiceImpl implements UserService {
 
     @Override
     public Map<String, Object> getSystemOverviewStats() {
+        List<Project> allProjects = projectDao.findAll();
+        long activeProjects = allProjects.stream()
+                .filter(p -> p.getStatus() == ProjectStatus.PLANNING || p.getStatus() == ProjectStatus.IN_PROGRESS)
+                .count();
+        long completedTasks = taskDao.findByStatus(TaskStatus.COMPLETED).size();
+
         Map<String, Object> stats = new LinkedHashMap<>();
         stats.put("totalUsers", userDao.count());
-        stats.put("totalProjects", projectDao.count());
-        stats.put("totalTasks", taskDao.count());
         stats.put("activeUsers", (long) userDao.findActiveUsers().size());
+        stats.put("totalProjects", (long) allProjects.size());
+        stats.put("activeProjects", activeProjects);
+        stats.put("totalTasks", taskDao.count());
+        stats.put("completedTasks", completedTasks);
+        stats.put("auditLogEvents", auditLogDao.count());
         return stats;
     }
 }

@@ -72,9 +72,7 @@ public class ProjectDaoImpl extends AbstractJdbcDao<Project, Long> implements Pr
             project.setTotalTasks(total);
             project.setCompletedTasks(completed);
             project.setInProgressTasks(inProgress);
-            if (total > 0) {
-                project.recalculateProgress();
-            }
+            project.recalculateProgress();
         } catch (Exception ignored) {
         }
     }
@@ -184,6 +182,19 @@ public class ProjectDaoImpl extends AbstractJdbcDao<Project, Long> implements Pr
         if (opt.isPresent()) {
             Project p = opt.get();
             populateTaskAggregates(p);
+            if (p.getTotalTasks() > 0 && p.getCompletedTasks() == p.getTotalTasks()
+                    && p.getStatus() != ProjectStatus.COMPLETED
+                    && p.getStatus() != ProjectStatus.CANCELLED) {
+                p.setStatus(ProjectStatus.COMPLETED);
+                update(p);
+                return;
+            }
+            if (p.getTotalTasks() > 0 && p.getCompletedTasks() < p.getTotalTasks()
+                    && p.getStatus() == ProjectStatus.COMPLETED) {
+                p.setStatus(ProjectStatus.IN_PROGRESS);
+                update(p);
+                return;
+            }
             updateProgress(projectId, p.getProgressPercent());
         }
     }

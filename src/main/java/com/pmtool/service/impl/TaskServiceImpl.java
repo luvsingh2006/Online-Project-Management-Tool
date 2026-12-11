@@ -81,16 +81,35 @@ public class TaskServiceImpl implements TaskService {
         Task existing = getTaskById(taskId);
         validateTask(updated);
 
+        Long oldProjectId = existing.getProjectId();
+        Long newProjectId = updated.getProjectId();
+        if (!newProjectId.equals(oldProjectId)) {
+            projectDao.findById(newProjectId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Project", newProjectId));
+            existing.setProjectId(newProjectId);
+        }
+
+        if (updated.getAssigneeId() != null) {
+            userDao.findById(updated.getAssigneeId())
+                    .orElseThrow(() -> new ValidationException("Assignee user not found"));
+        }
+
         TaskStatus oldStatus = existing.getStatus();
         TaskStatus newStatus = updated.getStatus() != null ? updated.getStatus() : existing.getStatus();
+        if (oldStatus != newStatus && !oldStatus.canTransitionTo(newStatus)) {
+            throw new ValidationException(String.format("Invalid task status transition from %s to %s",
+                    oldStatus.getLabel(), newStatus.getLabel()));
+        }
 
-        existing.setTitle(updated.getTitle());
+        existing.setTitle(updated.getTitle().trim());
         existing.setDescription(updated.getDescription());
         existing.setAssigneeId(updated.getAssigneeId());
         existing.setMilestoneId(updated.getMilestoneId());
         existing.setStatus(newStatus);
         existing.setPriority(updated.getPriority() != null ? updated.getPriority() : existing.getPriority());
-        existing.setEstimatedHours(updated.getEstimatedHours());
+        if (updated.getEstimatedHours() != null) {
+            existing.setEstimatedHours(Math.max(0.0, updated.getEstimatedHours()));
+        }
         existing.setDueDate(updated.getDueDate());
         existing.touch();
 
@@ -102,10 +121,12 @@ public class TaskServiceImpl implements TaskService {
 
         taskDao.update(existing);
 
+        if (!newProjectId.equals(oldProjectId)) {
+            projectDao.syncAggregatedTaskCounts(oldProjectId);
+        }
+        projectDao.syncAggregatedTaskCounts(newProjectId);
         if (oldStatus != newStatus) {
-            eventBus.publishAsync(new TaskStatusChangedEvent(taskId, existing.getProjectId(), oldStatus, newStatus));
-        } else {
-            projectDao.syncAggregatedTaskCounts(existing.getProjectId());
+            eventBus.publishAsync(new TaskStatusChangedEvent(taskId, newProjectId, oldStatus, newStatus));
         }
 
         eventBus.publishAsync(new AuditLogEvent(modifierId, "TASK_UPDATED", "TASK", taskId.toString(), "Updated " + existing.getTitle(), null));
@@ -118,6 +139,10 @@ public class TaskServiceImpl implements TaskService {
         TaskStatus oldStatus = existing.getStatus();
 
         if (oldStatus == newStatus) return existing;
+        if (!oldStatus.canTransitionTo(newStatus)) {
+            throw new ValidationException(String.format("Invalid task status transition from %s to %s",
+                    oldStatus.getLabel(), newStatus.getLabel()));
+        }
 
         taskDao.updateStatus(taskId, newStatus);
         eventBus.publishSync(new TaskStatusChangedEvent(taskId, existing.getProjectId(), oldStatus, newStatus));
