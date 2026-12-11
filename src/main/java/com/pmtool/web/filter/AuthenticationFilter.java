@@ -18,9 +18,9 @@ public class AuthenticationFilter implements Filter {
     private final String sessionCookieName;
     private static final Set<String> PUBLIC_PATHS = Set.of(
             "/api/auth/login",
-            "/api/auth/status",
             "/api/auth/demo-accounts"
     );
+    private static final String OPTIONAL_AUTH_PATH = "/api/auth/status";
 
     public AuthenticationFilter(AuthService authService) {
         this.authService = authService;
@@ -50,6 +50,11 @@ public class AuthenticationFilter implements Filter {
                 }
                 return;
             }
+        }
+
+        if (OPTIONAL_AUTH_PATH.equals(path)) {
+            chain.doFilter(req, resp);
+            return;
         }
 
         resp.sendError(401, "Authentication required to access this resource");

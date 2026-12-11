@@ -86,11 +86,8 @@ public final class JsonUtil {
         if (v == null || v.equalsIgnoreCase("null")) return null;
         if (v.equalsIgnoreCase("true")) return Boolean.TRUE;
         if (v.equalsIgnoreCase("false")) return Boolean.FALSE;
-        if (v.startsWith("\"") && v.endsWith("\"")) {
-            return v.substring(1, v.length() - 1)
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\")
-                    .replace("\\n", "\n");
+        if (v.startsWith("\"") && v.endsWith("\"") && v.length() >= 2) {
+            return unescapeString(v.substring(1, v.length() - 1));
         }
         if (v.startsWith("{") && v.endsWith("}")) return parseJsonObject(v);
         try {
@@ -101,6 +98,43 @@ public final class JsonUtil {
         }
     }
 
+    private static String unescapeString(String s) {
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i + 1 < s.length()) {
+                char next = s.charAt(++i);
+                switch (next) {
+                    case '"' -> sb.append('"');
+                    case '\\' -> sb.append('\\');
+                    case '/' -> sb.append('/');
+                    case 'b' -> sb.append('\b');
+                    case 'f' -> sb.append('\f');
+                    case 'n' -> sb.append('\n');
+                    case 'r' -> sb.append('\r');
+                    case 't' -> sb.append('\t');
+                    case 'u' -> {
+                        if (i + 4 < s.length()) {
+                            String hex = s.substring(i + 1, i + 5);
+                            try {
+                                sb.append((char) Integer.parseInt(hex, 16));
+                                i += 4;
+                            } catch (NumberFormatException e) {
+                                sb.append("\\u");
+                            }
+                        } else {
+                            sb.append("\\u");
+                        }
+                    }
+                    default -> sb.append(next);
+                }
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
     private static List<String> splitJsonPairs(String s) {
         List<String> list = new ArrayList<>();
         int braceLevel = 0, bracketLevel = 0;
@@ -109,7 +143,15 @@ public final class JsonUtil {
 
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '\"' && (i == 0 || s.charAt(i - 1) != '\\')) inQuotes = !inQuotes;
+            if (c == '\"') {
+                int backslashes = 0;
+                for (int j = i - 1; j >= 0 && s.charAt(j) == '\\'; j--) {
+                    backslashes++;
+                }
+                if (backslashes % 2 == 0) {
+                    inQuotes = !inQuotes;
+                }
+            }
             if (!inQuotes) {
                 if (c == '{') braceLevel++;
                 else if (c == '}') braceLevel--;
