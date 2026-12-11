@@ -4,9 +4,20 @@ Write-Host "  Online Project Management Tool - Enterprise Server Launcher" -Fore
 Write-Host "=========================================================================" -ForegroundColor Cyan
 Write-Host ""
 
-$javaHome = "C:\Users\luvsi\.jdks\ms-21.0.12.1"
-if (Test-Path "$javaHome\bin\javac.exe") {
-    $env:PATH = "$javaHome\bin;" + $env:PATH
+if (-not (Get-Command javac -ErrorAction SilentlyContinue)) {
+    $candidates = @()
+    if ($env:JAVA_HOME) { $candidates += $env:JAVA_HOME }
+    if (Test-Path "$env:USERPROFILE\.jdks") {
+        $candidates += Get-ChildItem "$env:USERPROFILE\.jdks" -Directory |
+            Sort-Object Name -Descending |
+            ForEach-Object { $_.FullName }
+    }
+    foreach ($dir in $candidates) {
+        if (Test-Path "$dir\bin\javac.exe") {
+            $env:PATH = "$dir\bin;" + $env:PATH
+            break
+        }
+    }
 }
 
 if (-not (Test-Path "target\classes")) {

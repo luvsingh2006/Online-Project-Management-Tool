@@ -45,6 +45,21 @@ function setupEventListeners() {
     if (loginForm) {
         loginForm.addEventListener("submit", handleLoginSubmit);
     }
+
+    const backdrop = document.getElementById("modal-backdrop");
+    if (backdrop) {
+        backdrop.addEventListener("click", (e) => {
+            if (e.target === backdrop) {
+                closeModal();
+            }
+        });
+    }
+
+    document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && backdrop && !backdrop.classList.contains("hidden")) {
+            closeModal();
+        }
+    });
 }
 
 // -------------------------------------------------------------------------
@@ -117,16 +132,20 @@ function showMainLayout() {
 
     // Toggle header action buttons based on permissions
     const btnNewProject = document.getElementById("btn-header-new-project");
+    const btnProjectsCreate = document.getElementById("btn-projects-create");
     const btnNewTask = document.getElementById("btn-header-new-task");
 
     if (currentUser.role === "ADMIN" || currentUser.role === "PROJECT_MANAGER") {
         btnNewProject.classList.remove("hidden");
+        if (btnProjectsCreate) btnProjectsCreate.classList.remove("hidden");
         btnNewTask.classList.remove("hidden");
     } else {
         btnNewProject.classList.add("hidden");
+        if (btnProjectsCreate) btnProjectsCreate.classList.add("hidden");
         btnNewTask.classList.remove("hidden");
     }
 
+    setTaskViewMode(currentTaskViewMode);
     loadInitialData();
     switchNav("dashboard");
 }
@@ -310,8 +329,8 @@ async function loadDashboard() {
             `;
         } else if (currentUser.role === "PROJECT_MANAGER") {
             const projects = await Api.projects.list({ managerId: currentUser.id });
-            const totalTasks = projects.reduce((acc, p) => acc + (p.taskCount || 0), 0);
-            const compTasks = projects.reduce((acc, p) => acc + (p.completedTaskCount || 0), 0);
+            const totalTasks = projects.reduce((acc, p) => acc + (p.totalTasks ?? p.taskCount ?? 0), 0);
+            const compTasks = projects.reduce((acc, p) => acc + (p.completedTasks ?? p.completedTaskCount ?? 0), 0);
             const overallProgress = totalTasks > 0 ? Math.round((compTasks / totalTasks) * 100) : 0;
 
             metricsContainer.innerHTML = `
@@ -356,23 +375,27 @@ async function loadDashboard() {
                             </tr>
                         </thead>
                         <tbody>
-                            ${projects.map(p => `
+                            ${projects.map(p => {
+                                const progress = p.progressPercent ?? p.progressPercentage ?? 0;
+                                const total = p.totalTasks ?? p.taskCount ?? 0;
+                                const completed = p.completedTasks ?? p.completedTaskCount ?? 0;
+                                return `
                                 <tr>
                                     <td class="font-mono"><strong>${escapeHtml(p.code)}</strong></td>
                                     <td><strong>${escapeHtml(p.title)}</strong></td>
                                     <td>${renderProjectStatusBadge(p.status)}</td>
                                     <td style="min-width: 140px;">
                                         <div class="progress-container">
-                                            <div class="progress-bar ${p.progressPercentage === 100 ? 'progress-bar-success' : ''}" style="width: ${p.progressPercentage}%;"></div>
+                                            <div class="progress-bar ${progress === 100 ? 'progress-bar-success' : ''}" style="width: ${progress}%;"></div>
                                         </div>
                                     </td>
-                                    <td><strong>${p.progressPercentage}%</strong> <span class="text-muted">(${p.completedTaskCount}/${p.taskCount})</span></td>
+                                    <td><strong>${progress}%</strong> <span class="text-muted">(${completed}/${total})</span></td>
                                     <td>${formatDateOnly(p.dueDate)}</td>
                                     <td class="text-right">
                                         <button class="btn btn-secondary btn-sm" onclick="viewProjectTasks(${p.id})">Tasks</button>
                                     </td>
-                                </tr>
-                            `).join("")}
+                                </tr>`;
+                            }).join("")}
                         </tbody>
                     </table>
                 </div>
@@ -477,7 +500,11 @@ async function loadProjects() {
             return;
         }
 
-        tbody.innerHTML = projects.map(p => `
+        tbody.innerHTML = projects.map(p => {
+            const progress = p.progressPercent ?? p.progressPercentage ?? 0;
+            const total = p.totalTasks ?? p.taskCount ?? 0;
+            const completed = p.completedTasks ?? p.completedTaskCount ?? 0;
+            return `
             <tr>
                 <td class="font-mono"><strong>${escapeHtml(p.code)}</strong></td>
                 <td>
@@ -486,16 +513,16 @@ async function loadProjects() {
                 </td>
                 <td>${escapeHtml(p.managerName || "Unassigned")}</td>
                 <td>${renderProjectStatusBadge(p.status)}</td>
-                <td>${renderPriorityBadge(p.priority, p.priority)}</td>
+                <td>${renderPriorityBadge(p.priority, p.priorityLabel || p.priority)}</td>
                 <td style="min-width: 140px;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <div class="progress-container" style="flex: 1;">
-                            <div class="progress-bar ${p.progressPercentage === 100 ? 'progress-bar-success' : ''}" style="width: ${p.progressPercentage}%;"></div>
+                            <div class="progress-bar ${progress === 100 ? 'progress-bar-success' : ''}" style="width: ${progress}%;"></div>
                         </div>
-                        <span style="font-weight: 700; font-size: 12px;">${p.progressPercentage}%</span>
+                        <span style="font-weight: 700; font-size: 12px;">${progress}%</span>
                     </div>
                 </td>
-                <td><strong>${p.completedTaskCount}</strong> / ${p.taskCount}</td>
+                <td><strong>${completed}</strong> / ${total}</td>
                 <td>${formatDateOnly(p.dueDate)}</td>
                 <td class="text-right">
                     <button class="btn btn-secondary btn-sm" onclick="viewProjectTasks(${p.id})">Tasks</button>
@@ -504,8 +531,8 @@ async function loadProjects() {
                         <button class="btn btn-danger btn-sm" onclick="deleteProject(${p.id})">Del</button>
                     ` : ""}
                 </td>
-            </tr>
-        `).join("");
+            </tr>`;
+        }).join("");
     } catch (err) {
         tbody.innerHTML = `<tr><td colspan="9" class="text-center" style="color: var(--danger);">Failed to load projects: ${err.message}</td></tr>`;
     }
@@ -517,12 +544,11 @@ function debounceProjectSearch() {
 }
 
 function viewProjectTasks(projectId) {
-    switchNav("tasks");
     const projFilter = document.getElementById("task-project-filter");
     if (projFilter) {
         projFilter.value = projectId;
-        loadTasks();
     }
+    switchNav("tasks");
 }
 
 // -------------------------------------------------------------------------
@@ -654,7 +680,7 @@ function createKanbanCard(task) {
 
     div.innerHTML = `
         <div class="card-top">
-            <span class="card-code">${escapeHtml(task.code)}</span>
+            <span class="card-code">${escapeHtml(task.code)}${task.isOverdue ? ' <span class="badge badge-blocked" style="margin-left: 4px;">OVERDUE</span>' : ''}</span>
             ${renderPriorityBadge(task.priority, task.priorityLabel)}
         </div>
         <div class="card-title">${escapeHtml(task.title)}</div>
@@ -687,7 +713,7 @@ function renderTasksTable(tasks) {
             <td>${renderTaskStatusBadge(t.status, t.statusLabel)}</td>
             <td>${renderPriorityBadge(t.priority, t.priorityLabel)}</td>
             <td>${t.loggedHours}h / ${t.estimatedHours}h</td>
-            <td>${formatDateOnly(t.dueDate)}</td>
+            <td>${formatDateOnly(t.dueDate)}${t.isOverdue ? ' <span class="badge badge-blocked" style="margin-left: 4px;">OVERDUE</span>' : ''}</td>
             <td class="text-right">
                 <button class="btn btn-secondary btn-sm" onclick="openLogHoursModal(${t.id})">Log Time</button>
                 <button class="btn btn-secondary btn-sm" onclick="openEditTaskModal(${t.id})">Edit</button>
@@ -734,7 +760,7 @@ async function openTaskDetailModal(taskId) {
         document.getElementById("detail-task-desc").textContent = task.description || "No description provided.";
         document.getElementById("detail-task-assignee").textContent = task.assigneeName || "Unassigned";
         document.getElementById("detail-task-time").textContent = `${task.loggedHours}h logged / ${task.estimatedHours}h estimated`;
-        document.getElementById("detail-task-duedate").textContent = formatDateOnly(task.dueDate);
+        document.getElementById("detail-task-duedate").innerHTML = `${formatDateOnly(task.dueDate)}${task.isOverdue ? ' <span class="badge badge-blocked" style="margin-left: 4px;">OVERDUE</span>' : ''}`;
 
         document.getElementById("detail-task-status-container").innerHTML = renderTaskStatusBadge(task.status, task.statusLabel);
         document.getElementById("detail-task-priority-container").innerHTML = renderPriorityBadge(task.priority, task.priorityLabel);
@@ -863,6 +889,7 @@ function openNewProjectModal() {
     document.getElementById("project-desc").value = "";
     document.getElementById("project-status").value = "PLANNING";
     document.getElementById("project-priority").value = "MEDIUM";
+    document.getElementById("project-manager-select").value = currentUser ? String(currentUser.id) : "";
     document.getElementById("project-budget").value = "10000";
     document.getElementById("project-start-date").value = new Date().toISOString().substring(0, 10);
     const due = new Date();
@@ -956,6 +983,11 @@ function openNewTaskModal() {
     document.getElementById("task-id").value = "";
     document.getElementById("task-title").value = "";
     document.getElementById("task-desc").value = "";
+    const activeProjectFilter = document.getElementById("task-project-filter")?.value;
+    document.getElementById("task-project-select").value =
+        activeProjectFilter && activeProjectFilter !== "ALL" ? activeProjectFilter : "";
+    document.getElementById("task-assignee-select").value =
+        currentUser && currentUser.role === "TEAM_MEMBER" ? String(currentUser.id) : "";
     document.getElementById("task-status").value = "TODO";
     document.getElementById("task-priority").value = "MEDIUM";
     document.getElementById("task-est-hours").value = "4.0";
@@ -1039,8 +1071,10 @@ async function deleteTask(id) {
     try {
         await Api.tasks.delete(id);
         showToast("Task deleted", "success");
+        loadInitialData();
         if (currentView === "tasks") loadTasks();
         if (currentView === "dashboard") loadDashboard();
+        if (currentView === "projects") loadProjects();
     } catch (err) {
         showToast("Delete failed: " + err.message, "danger");
     }
@@ -1218,7 +1252,7 @@ async function loadAdminSettings() {
                         <label class="form-label font-mono" style="font-size: 13px;">${escapeHtml(k)}</label>
                         <div style="display: flex; gap: 8px;">
                             <input type="text" id="setting-${escapeHtml(k)}" class="form-control" style="flex: 1;" value="${escapeHtml(settings[k])}">
-                            <button class="btn btn-secondary btn-sm" onclick="saveSetting('${escapeHtml(k)}')">Save</button>
+                            <button class="btn btn-secondary btn-sm" data-setting-key="${escapeHtml(k)}" onclick="saveSetting(this.dataset.settingKey)">Save</button>
                         </div>
                     </div>
                 `).join("")}
@@ -1308,7 +1342,9 @@ function renderPriorityBadge(priority, label) {
         case "LOW": return `<span class="badge badge-low">${display}</span>`;
         case "MEDIUM": return `<span class="badge badge-medium">${display}</span>`;
         case "HIGH": return `<span class="badge badge-high">${display}</span>`;
-        case "CRITICAL": return `<span class="badge badge-critical">${display}</span>`;
+        case "URGENT":
+        case "CRITICAL":
+            return `<span class="badge badge-critical">${display}</span>`;
         default: return `<span class="badge">${display}</span>`;
     }
 }

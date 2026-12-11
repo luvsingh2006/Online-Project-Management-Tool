@@ -7,8 +7,21 @@ echo   Online Project Management Tool - Enterprise Server Launcher
 echo =========================================================================
 echo.
 
-set JAVA_HOME=C:\Users\luvsi\.jdks\ms-21.0.12.1
-set PATH=%JAVA_HOME%\bin;%PATH%
+where javac >nul 2>nul
+if %errorlevel% neq 0 (
+    if defined JAVA_HOME if exist "%JAVA_HOME%\bin\javac.exe" (
+        set "PATH=%JAVA_HOME%\bin;%PATH%"
+    ) else if exist "%USERPROFILE%\.jdks" (
+        for /f "delims=" %%D in ('dir /b /ad /o-n "%USERPROFILE%\.jdks" 2^>nul') do (
+            if exist "%USERPROFILE%\.jdks\%%D\bin\javac.exe" (
+                set "JAVA_HOME=%USERPROFILE%\.jdks\%%D"
+                set "PATH=%USERPROFILE%\.jdks\%%D\bin;%PATH%"
+                goto :jdk_found
+            )
+        )
+    )
+)
+:jdk_found
 
 if not exist target\classes mkdir target\classes
 
