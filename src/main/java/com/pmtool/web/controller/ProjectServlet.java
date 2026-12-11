@@ -88,12 +88,16 @@ public class ProjectServlet extends HttpServlet {
 
         String startDateStr = (String) body.get("startDate");
         if (startDateStr != null && !startDateStr.isBlank()) {
-            project.setStartDate(Timestamp.valueOf(startDateStr + " 00:00:00"));
+            project.setStartDate(startDateStr.length() == 10
+                    ? Timestamp.valueOf(startDateStr + " 00:00:00")
+                    : Timestamp.valueOf(startDateStr.replace("T", " ")));
         }
 
         String dueDateStr = (String) body.get("dueDate");
         if (dueDateStr != null && !dueDateStr.isBlank()) {
-            project.setDueDate(Timestamp.valueOf(dueDateStr + " 23:59:59"));
+            project.setDueDate(dueDateStr.length() == 10
+                    ? Timestamp.valueOf(dueDateStr + " 23:59:59")
+                    : Timestamp.valueOf(dueDateStr.replace("T", " ")));
         }
 
         Project saved = projectService.createProject(project, user.getId());

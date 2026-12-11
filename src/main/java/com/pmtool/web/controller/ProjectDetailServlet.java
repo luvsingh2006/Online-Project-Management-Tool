@@ -36,6 +36,10 @@ public class ProjectDetailServlet extends HttpServlet {
     @Override
     protected void doPut(HttpServletRequest req, HttpServletResponse resp) throws Exception {
         User user = req.getCurrentUser();
+        if (user == null || !user.getRole().canCreateProjects()) {
+            resp.sendError(403, "You do not have permission to update projects");
+            return;
+        }
         Long id = parseId(req);
 
         Map<String, Object> body = JsonUtil.parseJsonObject(req.getBody());
@@ -57,23 +61,31 @@ public class ProjectDetailServlet extends HttpServlet {
 
         String startDateStr = (String) body.get("startDate");
         if (startDateStr != null && !startDateStr.isBlank()) {
-            project.setStartDate(Timestamp.valueOf(startDateStr + " 00:00:00"));
+            project.setStartDate(startDateStr.length() == 10
+                    ? Timestamp.valueOf(startDateStr + " 00:00:00")
+                    : Timestamp.valueOf(startDateStr.replace("T", " ")));
         }
 
         String dueDateStr = (String) body.get("dueDate");
         if (dueDateStr != null && !dueDateStr.isBlank()) {
-            project.setDueDate(Timestamp.valueOf(dueDateStr + " 23:59:59"));
+            project.setDueDate(dueDateStr.length() == 10
+                    ? Timestamp.valueOf(dueDateStr + " 23:59:59")
+                    : Timestamp.valueOf(dueDateStr.replace("T", " ")));
         }
 
-        Project updated = projectService.updateProject(id, project, user != null ? user.getId() : null);
+        Project updated = projectService.updateProject(id, project, user.getId());
         resp.sendJson(200, updated.toMap());
     }
 
     @Override
     protected void doDelete(HttpServletRequest req, HttpServletResponse resp) throws Exception {
         User user = req.getCurrentUser();
+        if (user == null || !user.getRole().canCreateProjects()) {
+            resp.sendError(403, "You do not have permission to delete projects");
+            return;
+        }
         Long id = parseId(req);
-        projectService.deleteProject(id, user != null ? user.getId() : null);
+        projectService.deleteProject(id, user.getId());
         resp.sendJson(200, Map.of("message", "Project deleted successfully"));
     }
 }
