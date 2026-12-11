@@ -281,6 +281,9 @@ public class EmbeddedDatabaseEngine implements Serializable {
 
         String selectFields = m.group(1).trim();
         String primaryTableName = m.group(2).trim().toUpperCase(Locale.ROOT);
+        String primaryAlias = (m.group(3) != null && !m.group(3).isBlank())
+                ? m.group(3).trim().toUpperCase(Locale.ROOT)
+                : primaryTableName;
         String remainder = m.group(4) != null ? m.group(4).trim() : "";
 
         TableData primaryTable = getTable(primaryTableName);
@@ -290,14 +293,17 @@ public class EmbeddedDatabaseEngine implements Serializable {
 
         List<String[]> joins = new ArrayList<>();
         if (remainder.toUpperCase(Locale.ROOT).contains("JOIN")) {
-            Pattern joinPat = Pattern.compile("(?:LEFT\\s+)?JOIN\\s+([A-Za-z0-9_]+)(?:\\s+([A-Za-z0-9_]+))?\\s+ON\\s+([A-Za-z0-9_\\.]+)\\s*=\\s*([A-Za-z0-9_\\.]+)", Pattern.CASE_INSENSITIVE);
+            Pattern joinPat = Pattern.compile("(?:LEFT\\s+)?JOIN\\s+([A-Za-z0-9_]+)(?:\\s+(?:AS\\s+)?(?!ON\\b)([A-Za-z0-9_]+))?\\s+ON\\s+([A-Za-z0-9_\\.]+)\\s*=\\s*([A-Za-z0-9_\\.]+)", Pattern.CASE_INSENSITIVE);
             Matcher jm = joinPat.matcher(remainder);
             int lastEnd = 0;
             while (jm.find()) {
                 String jTable = jm.group(1).trim().toUpperCase(Locale.ROOT);
+                String jAlias = (jm.group(2) != null && !jm.group(2).isBlank())
+                        ? jm.group(2).trim().toUpperCase(Locale.ROOT)
+                        : jTable;
                 String jLeft = jm.group(3).trim().toUpperCase(Locale.ROOT);
                 String jRight = jm.group(4).trim().toUpperCase(Locale.ROOT);
-                joins.add(new String[]{jTable, jLeft, jRight});
+                joins.add(new String[]{jTable, jAlias, jLeft, jRight});
                 lastEnd = jm.end();
             }
             if (lastEnd > 0) {
@@ -369,39 +375,71 @@ public class EmbeddedDatabaseEngine implements Serializable {
         }
 
         List<RowData> baseRows = primaryTable.getRowsSnapshot();
-        List<RowData> combinedRows = new ArrayList<>(baseRows);
+        List<RowData> combinedRows = new ArrayList<>(baseRows.size());
+        // Track alias-qualified values per row so joined tables with shared column names (e.g., title, code, full_name) do not collide
+        List<Map<String, Object>> qualifiedRows = new ArrayList<>(baseRows.size());
+        for (RowData base : baseRows) {
+            combinedRows.add(base.clone());
+            Map<String, Object> qMap = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : base.getAll().entrySet()) {
+                qMap.put(primaryAlias + "." + e.getKey(), e.getValue());
+                qMap.put(primaryTableName + "." + e.getKey(), e.getValue());
+            }
+            qualifiedRows.add(qMap);
+        }
 
         for (String[] join : joins) {
             String jTable = join[0];
-            String leftCol = join[1].contains(".") ? join[1].substring(join[1].lastIndexOf('.') + 1) : join[1];
-            String rightCol = join[2].contains(".") ? join[2].substring(join[2].lastIndexOf('.') + 1) : join[2];
+            String jAlias = join[1];
+            String jLeft = join[2];
+            String jRight = join[3];
+
+            boolean rightIsJoined = !jRight.contains(".") || jRight.startsWith(jAlias + ".") || jRight.startsWith(jTable + ".");
+            String outerKeyExpr = rightIsJoined ? jLeft : jRight;
+            String innerCol = rightIsJoined
+                    ? (jRight.contains(".") ? jRight.substring(jRight.lastIndexOf('.') + 1) : jRight)
+                    : (jLeft.contains(".") ? jLeft.substring(jLeft.lastIndexOf('.') + 1) : jLeft);
+            String outerColUnqualified = outerKeyExpr.contains(".")
+                    ? outerKeyExpr.substring(outerKeyExpr.lastIndexOf('.') + 1)
+                    : outerKeyExpr;
 
             TableData secondary = getTable(jTable);
             List<RowData> secRows = secondary != null ? secondary.getRowsSnapshot() : Collections.emptyList();
-            List<RowData> nextCombined = new ArrayList<>();
+            List<RowData> nextCombined = new ArrayList<>(combinedRows.size());
+            List<Map<String, Object>> nextQualified = new ArrayList<>(combinedRows.size());
 
-            for (RowData pRow : combinedRows) {
-                Object pKey = pRow.get(leftCol);
+            for (int i = 0; i < combinedRows.size(); i++) {
+                RowData pRow = combinedRows.get(i);
+                Map<String, Object> pQual = qualifiedRows.get(i);
+                Object pKey = outerKeyExpr.contains(".") && pQual.containsKey(outerKeyExpr)
+                        ? pQual.get(outerKeyExpr)
+                        : pRow.get(outerColUnqualified);
                 boolean matched = false;
                 for (RowData sRow : secRows) {
-                    Object sKey = sRow.get(rightCol);
+                    Object sKey = sRow.get(innerCol);
                     if (Objects.equals(pKey, sKey)) {
                         RowData merged = pRow.clone();
+                        Map<String, Object> mergedQual = new LinkedHashMap<>(pQual);
                         for (Map.Entry<String, Object> e : sRow.getAll().entrySet()) {
+                            mergedQual.put(jAlias + "." + e.getKey(), e.getValue());
+                            mergedQual.putIfAbsent(jTable + "." + e.getKey(), e.getValue());
                             if (!merged.has(e.getKey())) {
                                 merged.set(e.getKey(), e.getValue());
                             }
                         }
                         nextCombined.add(merged);
+                        nextQualified.add(mergedQual);
                         matched = true;
                         break;
                     }
                 }
                 if (!matched) {
                     nextCombined.add(pRow.clone());
+                    nextQualified.add(new LinkedHashMap<>(pQual));
                 }
             }
             combinedRows = nextCombined;
+            qualifiedRows = nextQualified;
         }
 
         if (!selectFields.equals("*")) {
@@ -409,10 +447,19 @@ public class EmbeddedDatabaseEngine implements Serializable {
                 String token = colToken.trim();
                 if (token.toUpperCase(Locale.ROOT).contains(" AS ")) {
                     String[] asParts = token.split("(?i)\\s+AS\\s+");
+                    String rawSource = asParts[0].trim().replaceAll("[\\\"`\\[\\]()]", "").toUpperCase(Locale.ROOT);
                     String sourceCol = cleanCol(asParts[0]);
                     String aliasCol = cleanCol(asParts[1]);
-                    for (RowData r : combinedRows) {
-                        if (r.has(sourceCol)) {
+                    for (int i = 0; i < combinedRows.size(); i++) {
+                        RowData r = combinedRows.get(i);
+                        Map<String, Object> qMap = qualifiedRows.get(i);
+                        if (rawSource.contains(".")) {
+                            if (qMap.containsKey(rawSource)) {
+                                r.set(aliasCol, qMap.get(rawSource));
+                            } else {
+                                r.set(aliasCol, null);
+                            }
+                        } else if (r.has(sourceCol)) {
                             r.set(aliasCol, r.get(sourceCol));
                         }
                     }
@@ -421,8 +468,10 @@ public class EmbeddedDatabaseEngine implements Serializable {
         }
 
         List<RowData> filtered = new ArrayList<>();
-        for (RowData r : combinedRows) {
-            if (evaluateWhere(whereClause, r, params)) {
+        for (int i = 0; i < combinedRows.size(); i++) {
+            RowData r = combinedRows.get(i);
+            Map<String, Object> qMap = qualifiedRows.get(i);
+            if (evaluateWhere(whereClause, r, qMap, params)) {
                 filtered.add(r);
             }
         }
@@ -508,6 +557,10 @@ public class EmbeddedDatabaseEngine implements Serializable {
     }
 
     private boolean evaluateWhere(String whereClause, RowData row, List<Object> params) {
+        return evaluateWhere(whereClause, row, null, params);
+    }
+
+    private boolean evaluateWhere(String whereClause, RowData row, Map<String, Object> qualifiedRow, List<Object> params) {
         if (whereClause == null || whereClause.isBlank()) {
             return true;
         }
@@ -526,7 +579,7 @@ public class EmbeddedDatabaseEngine implements Serializable {
                 boolean anyMatched = false;
                 int currentParam = paramIndex;
                 for (String orCond : orTokens) {
-                    if (evaluateSingleCondition(orCond.trim(), row, params, currentParam)) {
+                    if (evaluateSingleCondition(orCond.trim(), row, qualifiedRow, params, currentParam)) {
                         anyMatched = true;
                     }
                     for (char ch : orCond.toCharArray()) {
@@ -540,7 +593,7 @@ public class EmbeddedDatabaseEngine implements Serializable {
                 continue;
             }
 
-            if (!evaluateSingleCondition(c, row, params, paramIndex)) {
+            if (!evaluateSingleCondition(c, row, qualifiedRow, params, paramIndex)) {
                 return false;
             }
             for (char ch : c.toCharArray()) {
@@ -550,7 +603,15 @@ public class EmbeddedDatabaseEngine implements Serializable {
         return true;
     }
 
-    private boolean evaluateSingleCondition(String c, RowData row, List<Object> params, int paramIndex) {
+    private Object resolveRowValue(String expr, RowData row, Map<String, Object> qualifiedRow) {
+        String raw = expr.trim().replaceAll("[\\\"`\\[\\]()]", "").toUpperCase(Locale.ROOT);
+        if (raw.contains(".") && qualifiedRow != null) {
+            return qualifiedRow.get(raw);
+        }
+        return row.get(cleanCol(expr));
+    }
+
+    private boolean evaluateSingleCondition(String c, RowData row, Map<String, Object> qualifiedRow, List<Object> params, int paramIndex) {
         if (c.contains("=")) {
             String[] parts = c.split("=");
             String p0 = parts[0].trim();
@@ -558,26 +619,45 @@ public class EmbeddedDatabaseEngine implements Serializable {
             if (p0.equalsIgnoreCase(p1)) {
                 return true; // Tautology like 1=1
             }
-            String col = cleanCol(p0);
             Object targetVal = p1.equals("?") ? (paramIndex < params.size() ? params.get(paramIndex) : null) : p1.replace("'", "");
-            Object rowVal = row.get(col);
+            Object rowVal = resolveRowValue(p0, row, qualifiedRow);
             return Objects.equals(normalizeValue(rowVal), normalizeValue(targetVal));
         } else if (c.toUpperCase(Locale.ROOT).contains("LIKE")) {
             String[] parts = c.split("(?i)\\s+LIKE\\s+");
-            String col = cleanCol(parts[0]);
             String pattern = parts[1].trim().equals("?") ? String.valueOf(paramIndex < params.size() ? params.get(paramIndex) : "") : parts[1].trim().replace("'", "");
-            Object rowVal = row.get(col);
+            Object rowVal = resolveRowValue(parts[0], row, qualifiedRow);
             if (rowVal == null) return false;
-            String regex = pattern.replace("%", ".*").replace("_", ".");
-            return Pattern.compile(regex, Pattern.CASE_INSENSITIVE).matcher(String.valueOf(rowVal)).matches();
-        } else if (c.toUpperCase(Locale.ROOT).contains("IS NULL")) {
-            String col = cleanCol(c.replace("IS NULL", ""));
-            return row.get(col) == null;
+            String regex = likePatternToRegex(pattern);
+            return Pattern.compile(regex, Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(String.valueOf(rowVal)).matches();
         } else if (c.toUpperCase(Locale.ROOT).contains("IS NOT NULL")) {
-            String col = cleanCol(c.replace("IS NOT NULL", ""));
-            return row.get(col) != null;
+            String colExpr = c.replaceAll("(?i)\\s+IS\\s+NOT\\s+NULL", "");
+            return resolveRowValue(colExpr, row, qualifiedRow) != null;
+        } else if (c.toUpperCase(Locale.ROOT).contains("IS NULL")) {
+            String colExpr = c.replaceAll("(?i)\\s+IS\\s+NULL", "");
+            return resolveRowValue(colExpr, row, qualifiedRow) == null;
         }
         return true;
+    }
+
+    private String likePatternToRegex(String pattern) {
+        StringBuilder sb = new StringBuilder();
+        StringBuilder literal = new StringBuilder();
+        for (int i = 0; i < pattern.length(); i++) {
+            char ch = pattern.charAt(i);
+            if (ch == '%' || ch == '_') {
+                if (literal.length() > 0) {
+                    sb.append(Pattern.quote(literal.toString()));
+                    literal.setLength(0);
+                }
+                sb.append(ch == '%' ? ".*" : ".");
+            } else {
+                literal.append(ch);
+            }
+        }
+        if (literal.length() > 0) {
+            sb.append(Pattern.quote(literal.toString()));
+        }
+        return sb.toString();
     }
 
     private String cleanCol(String str) {
